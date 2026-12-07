@@ -12,6 +12,12 @@ export function dateTime(iso: string, tz: string): string {
   return new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: tz }).format(new Date(iso));
 }
 
+/** Contagem regressiva em m:ss (ex.: 1:05). */
+export function countdown(seconds: number): string {
+  const s = Math.max(0, Math.ceil(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
 export function elapsed(iso: string, now: number): string {
   const s = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 1000));
   if (s < 60) return "agora";
@@ -35,9 +41,7 @@ export const requestTypeLabel: Record<RequestType, string> = {
 };
 
 export function getDoneActionLabel(r: Pick<ServiceRequest, "type" | "status">): string {
-  if (r.type === "NOVO_PEDIDO") {
-    return r.status === "EM_ATENDIMENTO" ? "Marcar como entregue" : "Repassado à cozinha";
-  }
+  if (r.type === "NOVO_PEDIDO") return "Repassado à cozinha";
   if (r.type === "LIBERAR_MESA") return "Liberar mesa";
   if (r.type === "PEDIR_CONTA") return "Conta finalizada";
   return "Atendido";
@@ -58,8 +62,9 @@ const statusByType: Record<RequestType, Record<RequestStatus, string>> = {
   },
   NOVO_PEDIDO: {
     PENDENTE: "Enviado",
-    EM_ATENDIMENTO: "Na cozinha",
-    CONCLUIDA: "Entregue",
+    // EM_ATENDIMENTO não é mais gerado (ADR-0009); o rótulo fica para registros antigos.
+    EM_ATENDIMENTO: "Repassado à cozinha",
+    CONCLUIDA: "Repassado à cozinha",
     CANCELADA: "Não repassado",
   },
   PEDIR_CONTA: {

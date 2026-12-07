@@ -52,6 +52,8 @@ export function StaffDataProvider({ me, children, onSessionEnded }: { me: Me; ch
   const [tags, setTags] = useState<Tag[]>([]);
   const [conn, setConn] = useState<SocketStatus>("connecting");
   const known = useRef(new Set<string>());
+  const tablesRef = useRef<Table[]>([]);
+  tablesRef.current = tables;
 
   const resync = useCallback(async () => {
     const [t, r, l, g] = await Promise.all([
@@ -82,9 +84,18 @@ export function StaffDataProvider({ me, children, onSessionEnded }: { me: Me; ch
       onEvent: (ev: RealtimeEvent) => {
         const d = ev.data ?? {};
         if (ev.type === "table.updated") {
-          setTables((cur) => upsertVersioned(cur, d.table as Table).sort((a, b) => a.number - b.number));
+          const t = d.table as Table;
+          // Mesa que passou a ser deste atendente (ADR-0010): recarrega para trazer as solicitações dela.
+          if (!tablesRef.current.some((x) => x.id === t.id)) void resync().catch(() => undefined);
+          setTables((cur) => upsertVersioned(cur, t).sort((a, b) => a.number - b.number));
+        } else if (ev.type === "table.hidden") {
+          // Mesa passou para outro atendente (ou para "nenhum"): some da tela junto com as solicitações.
+          const id = d.table_id as string;
+          setTables((cur) => cur.filter((x) => x.id !== id));
+          setRequests((cur) => cur.filter((x) => x.table_id !== id));
         } else if (ev.type === "request.updated") {
           const r = d.request as ServiceRequest;
+          // O servidor só envia solicitações das mesas que este funcionário atende (ADR-0010).
           if (r.status === "PENDENTE" && !known.current.has(r.id)) beep();
           known.current.add(r.id);
           setRequests((cur) => {

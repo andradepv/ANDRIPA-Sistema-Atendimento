@@ -4,6 +4,8 @@ export type Role = "ADMIN" | "CAIXA" | "ATENDENTE";
 export type TableStatus = "LIVRE" | "AGUARDANDO_LIBERACAO" | "OCUPADA";
 export type RequestType = "LIBERAR_MESA" | "CHAMAR_ATENDENTE" | "NOVO_PEDIDO" | "PEDIR_CONTA";
 export type RequestStatus = "PENDENTE" | "EM_ATENDIMENTO" | "CONCLUIDA" | "CANCELADA";
+/** Quais atendentes atendem a mesa: só eles a veem e recebem os alertas (ADR-0010). Caixa e admin: todas. */
+export type NotifyMode = "TODOS" | "ATENDENTE" | "NENHUM";
 
 export interface User {
   id: string;
@@ -103,6 +105,9 @@ export interface Table {
   bill_requested: boolean;
   unlock_requested?: boolean;
   tag: TagBrief | null;
+  notify_mode: NotifyMode;
+  notify_attendant_id: string | null;
+  notify_attendant_name: string | null;
 }
 
 export interface OrderItem {
@@ -234,6 +239,8 @@ export interface CustomerSession {
   opened_at: string;
   requests: ServiceRequest[];
   push_public_key: string | null;
+  /** Segundos até este aparelho poder enviar outro pedido (0 = liberado). */
+  order_cooldown_seconds: number;
 }
 
 export interface Notice {

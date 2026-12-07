@@ -39,6 +39,8 @@ async def list_tables(
     q = select(DiningTable).where(DiningTable.establishment_id == ctx.establishment_id)
     if not include_inactive:
         q = q.where(DiningTable.active.is_(True))
+    if (only := svc.visible_tables_filter(ctx)) is not None:
+        q = q.where(only)  # atendente: só as mesas que ele atende (ADR-0010)
     rows = (await db.execute(q.order_by(DiningTable.number))).scalars().all()
     return await tables_out(db, list(rows))
 
@@ -111,6 +113,7 @@ async def session_detail(
     session_id: uuid.UUID, ctx: StaffCtx = Depends(require(Perm.TABLES_VIEW)), db: AsyncSession = Depends(get_db)
 ) -> SessionDetailOut:
     out = await svc.session_detail(db, ctx.establishment_id, session_id)
+    svc.ensure_visible(ctx, await svc.get_table(db, ctx.establishment_id, out.table_id))
     if out.status != SessionStatus.OPEN.value and not ctx.can(Perm.HISTORY_VIEW):
         raise forbidden()
     return out

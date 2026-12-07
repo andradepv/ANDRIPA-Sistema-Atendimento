@@ -28,6 +28,7 @@ from app.schemas import (
     UserPatch,
 )
 from app.services import notices as notice_svc
+from app.services import tables as table_svc
 from app.services.audit import audit
 from app.services.events import STAFF, emit
 from app.services.serializers import user_out
@@ -92,6 +93,8 @@ async def patch_user(user_id: uuid.UUID, data: UserPatch, ctx: StaffCtx = Depend
         if await find_user_by_pin(db, ctx.establishment_id, data.pin, exclude=u.id):
             raise _pin_taken()
         u.pin_hash, revoke = hash_secret(data.pin), True
+    if u.role != Role.ATENDENTE or not u.active:
+        await table_svc.release_attendant_tables(db, ctx, u.id)  # ADR-0010
     if revoke:  # mudança de papel, desativação ou PIN: encerra sessões existentes
         ids = (await db.execute(update(StaffSession).where(StaffSession.user_id == u.id,
                                                            StaffSession.revoked_at.is_(None))

@@ -74,6 +74,23 @@ export function useNow(intervalMs = 15000): number {
   return now;
 }
 
+/** Segundos que faltam até `deadline` (ms); atualiza a cada segundo só enquanto falta tempo. */
+export function useCountdown(deadline: number): number {
+  const left = () => Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  const [secs, setSecs] = useState(left);
+  useEffect(() => {
+    setSecs(left());
+    if (deadline <= Date.now()) return;
+    const t = window.setInterval(() => {
+      const s = left();
+      setSecs(s);
+      if (s === 0) window.clearInterval(t);
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [deadline]);
+  return secs;
+}
+
 export function ConnectionBadge({ status }: { status: string }) {
   const label =
     status === "online" ? "Ao vivo" : status === "connecting" ? "Conectando…" : status === "ended" ? "Desconectado" : "Sem conexão — tentando de novo";

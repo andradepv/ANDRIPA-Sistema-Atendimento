@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { loadSeenNotices, markNoticesSeen } from "../../lib/seenNotices";
 import { api, ApiError, errorMessage, newIdempotencyKey } from "../../api/http";
 import type { CustomerSession, MenuCategory, Notice, Product, PublicTable, RealtimeEvent, ServiceRequest } from "../../api/types";
-import { Dialog, useToast } from "../../components/ui";
-import { clock, money, orderSummary, requestStatusLabel, requestTitle } from "../../lib/format";
+import { Dialog, useCountdown, useToast } from "../../components/ui";
+import { clock, countdown, money, orderSummary, requestStatusLabel, requestTitle } from "../../lib/format";
 import { navigate } from "../../lib/router";
 import { openSocket, upsertVersioned, type SocketStatus } from "../../realtime/socket";
 
@@ -151,10 +152,30 @@ function ActiveSession({ token, onEnded }: { token: string; onEnded: () => void 
   const [conn, setConn] = useState<SocketStatus>("connecting");
   const [menu, setMenu] = useState<MenuCategory[] | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
-  const [noticesVersion, setNoticesVersion] = useState(0);
-
+  const [notices, setNotices] = useState<Notice[] | null>(null);
   const [tab, setTab] = useState<Tab>("mesa");
+  // Instante (ms) em que este aparelho pode enviar outro pedido. Quem decide é o servidor (ADR-0009).
+  const [orderReadyAt, setOrderReadyAt] = useState(0);
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+  // a) Estado inicializado de forma preguiçosa (lê o localStorage só na montagem)
+  const [seenIds, setSeenIds] = useState<Set<string>>(() => loadSeenNotices());
+
+  // b) Estado derivado: true se houver algum aviso cujo ID ainda não foi visto
+  const hasUnreadNotices = notices !== null && notices.some((n) => !seenIds.has(n.id));
+
+  // c) Marca os avisos como vistos ao abrir a aba ou receber novos com ela aberta
+  useEffect(() => {
+    if (tab !== "novidades" || !notices) return;
+
+    const unseenIds = notices.filter((n) => !seenIds.has(n.id)).map((n) => n.id);
+    if (unseenIds.length === 0) return;
+
+    markNoticesSeen(unseenIds);
+    setSeenIds((prev) => new Set([...prev, ...unseenIds]));
+  }, [tab, notices]);
+
+  // d) Evita que o ponto pisque se um aviso chegar com a aba já aberta
+  const showUnreadDot = hasUnreadNotices && tab !== "novidades";
 
   const ended = useCallback(
     (e: unknown) => {
@@ -179,9 +200,23 @@ function ActiveSession({ token, onEnded }: { token: string; onEnded: () => void 
     void loadMenu();
   }, [loadMenu]);
 
+const loadNotices = useCallback(async () => {
+    try {
+      setNotices(await api<Notice[]>("/public/notices", { bearer: token }));
+    } catch (e) {
+      if (!ended(e)) setNotices((cur) => cur ?? []);
+    }
+  }, [token, ended]);
+
+  useEffect(() => {
+    void loadNotices();
+  }, [loadNotices]);
+  
   const refresh = useCallback(async () => {
     try {
-      setS(await api<CustomerSession>("/public/session", { bearer: token }));
+      const next = await api<CustomerSession>("/public/session", { bearer: token });
+      setS(next);
+      setOrderReadyAt(Date.now() + next.order_cooldown_seconds * 1000);
     } catch (e) {
       if (!ended(e)) toast(errorMessage(e), "error");
     }
@@ -191,12 +226,15 @@ function ActiveSession({ token, onEnded }: { token: string; onEnded: () => void 
     void refresh();
   }, [refresh]);
 
-  useEffect(() => {
+useEffect(() => {
     return openSocket({
       path: "/api/v1/ws/customer",
       authToken: token,
       onStatus: setConn,
-      onOpen: () => void refresh(),
+      onOpen: () => {
+        void refresh();
+        void loadNotices();
+      },
       onEnded: () => onEnded(),
       onEvent: (ev: RealtimeEvent) => {
         if (ev.type === "session.closed") onEnded();
@@ -204,10 +242,10 @@ function ActiveSession({ token, onEnded }: { token: string; onEnded: () => void 
           const r = ev.data!.request as ServiceRequest;
           setS((cur) => (cur ? { ...cur, requests: upsertVersioned(cur.requests, r) } : cur));
         } else if (ev.type === "menu.updated") void loadMenu();
-        else if (ev.type === "notices.updated") setNoticesVersion((v) => v + 1);
+        else if (ev.type === "notices.updated") void loadNotices();
       },
     });
-  }, [token, refresh, loadMenu, onEnded]);
+  }, [token, refresh, loadMenu, loadNotices, onEnded]);
 
   const switchTab = (next: Tab) => {
     setTab(next);
@@ -216,10 +254,10 @@ function ActiveSession({ token, onEnded }: { token: string; onEnded: () => void 
 
   if (!s) return <Splash text="Carregando…" />;
 
-  const navItems: { key: Tab; label: string; badge?: number }[] = [
+  const navItems: { key: Tab; label: string; badge?: number; dot?: boolean }[] = [
     { key: "mesa", label: "Mesa" },
     { key: "cardapio", label: "Cardápio", badge: cartCount > 0 ? cartCount : undefined },
-    { key: "novidades", label: "Novidades" },
+    { key: "novidades", label: "Novidades", dot: showUnreadDot },
   ];
 
   return (
@@ -246,6 +284,11 @@ function ActiveSession({ token, onEnded }: { token: string; onEnded: () => void 
               >
                 <span>{item.label}</span>
                 {item.badge !== undefined && <span className="c-nav__badge">{item.badge}</span>}
+                {item.dot && ( <> 
+                <span className="c-nav__dot" aria-hidden="true" />
+                <span className="sr-only">há novidades não lidas</span>
+                </>
+            )}
               </button>
             ))}
           </nav>
@@ -255,6 +298,7 @@ function ActiveSession({ token, onEnded }: { token: string; onEnded: () => void 
       </header>
 
       <main className="c-main">
+        {(tab === "mesa" || tab === "cardapio") && <OrderCooldown readyAt={orderReadyAt} />}
         {tab === "mesa" && <HomeTab s={s} token={token} onChanged={refresh} onEnded={ended} goMenu={() => switchTab("cardapio")} />}
         {tab === "cardapio" && (
           <MenuTab
@@ -263,6 +307,8 @@ function ActiveSession({ token, onEnded }: { token: string; onEnded: () => void 
             cart={cart}
             setCart={setCart}
             token={token}
+            orderReadyAt={orderReadyAt}
+            onCooldown={(secs) => setOrderReadyAt(Date.now() + secs * 1000)}
             onSent={() => {
               setCart([]);
               switchTab("mesa");
@@ -271,7 +317,7 @@ function ActiveSession({ token, onEnded }: { token: string; onEnded: () => void 
             onEnded={ended}
           />
         )}
-        {tab === "novidades" && <NewsTab s={s} token={token} noticesVersion={noticesVersion} onEnded={ended} />}
+        {tab === "novidades" && <NewsTab s={s} token={token} notices={notices} onEnded={ended} />}
       </main>
     </div>
   );
@@ -388,12 +434,25 @@ function HomeTab(props: {
   );
 }
 
+/** Aviso do intervalo entre pedidos: some sozinho quando o tempo acaba. */
+function OrderCooldown({ readyAt }: { readyAt: number }) {
+  const secs = useCountdown(readyAt);
+  if (secs <= 0) return null;
+  return (
+    <p className="notice notice--busy" role="status">
+      Pedido enviado. Você poderá fazer um novo pedido em <strong>{countdown(secs)}</strong>.
+    </p>
+  );
+}
+
 function MenuTab(props: {
   s: CustomerSession;
   menu: MenuCategory[] | null;
   cart: CartLine[];
   setCart: (f: (c: CartLine[]) => CartLine[]) => void;
   token: string;
+  orderReadyAt: number;
+  onCooldown: (secs: number) => void;
   onSent: () => void;
   onEnded: (e: unknown) => boolean;
 }) {
@@ -402,6 +461,7 @@ function MenuTab(props: {
   const [reviewing, setReviewing] = useState(false);
   const [sending, setSending] = useState(false);
   const keyRef = useRef<string | null>(null);
+  const waitSecs = useCountdown(props.orderReadyAt);
   const total = props.cart.reduce((s, l) => s + lineUnit(l) * l.quantity, 0);
 
   if (!props.menu) return <p className="empty">Carregando cardápio…</p>;
@@ -428,6 +488,8 @@ function MenuTab(props: {
       setReviewing(false);
       props.onSent();
     } catch (e) {
+      // Bloqueado pelo intervalo: o servidor diz quanto falta e a contagem passa a valer daqui.
+      if (e instanceof ApiError && e.code === "order_cooldown") props.onCooldown(Number(e.details.retry_after) || 0);
       if (!props.onEnded(e)) toast(errorMessage(e), "error");
     } finally {
       setSending(false);
@@ -530,8 +592,8 @@ function MenuTab(props: {
           <button className="btn btn--ghost" onClick={() => setReviewing(false)}>
             Continuar escolhendo
           </button>
-          <button className="btn btn--primary" disabled={sending || props.cart.length === 0} onClick={() => void send()}>
-            {sending ? "Enviando…" : "Enviar pedido"}
+          <button className="btn btn--primary" disabled={sending || waitSecs > 0 || props.cart.length === 0} onClick={() => void send()}>
+            {sending ? "Enviando…" : waitSecs > 0 ? `Aguarde ${countdown(waitSecs)}` : "Enviar pedido"}
           </button>
         </div>
       </Dialog>
@@ -636,18 +698,13 @@ function urlBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-function NewsTab(props: { s: CustomerSession; token: string; noticesVersion: number; onEnded: (e: unknown) => boolean }) {
-  const { s, token, onEnded } = props;
+function NewsTab(props: { s: CustomerSession; token: string; notices: Notice[] | null; onEnded: (e: unknown) => boolean }) {
+  const { s, token, notices, onEnded } = props;
   const toast = useToast();
-  const [notices, setNotices] = useState<Notice[] | null>(null);
   const [pushState, setPushState] = useState<"unsupported" | "idle" | "on" | "denied" | "busy">("idle");
   const [calling, setCalling] = useState(false);
   const keyRef = useRef<string | null>(null);
   const called = !!pendingOf(s, "CHAMAR_ATENDENTE");
-
-  useEffect(() => {
-    api<Notice[]>("/public/notices", { bearer: token }).then(setNotices).catch(() => setNotices([]));
-  }, [token, props.noticesVersion]);
 
   useEffect(() => {
     const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && !!s.push_public_key;

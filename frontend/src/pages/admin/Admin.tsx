@@ -161,12 +161,18 @@ export function AdminTables() {
   const [qr, setQr] = useState<Table | null>(null);
   const [starting, setStarting] = useState<Table | null>(null);
   const [wizard, setWizard] = useState<Tag | null>(null);
+  // Atendentes ativos: opções do campo "Quem atende" de cada mesa (ADR-0010).
+  const [attendants, setAttendants] = useState<User[]>([]);
 
-  
   const load = useCallback(() => api<Table[]>("/tables?include_inactive=true").then(setAll), []);
   useEffect(() => {
     load().catch((e) => toast(errorMessage(e), "error"));
   }, [load, toast, tables]);
+  useEffect(() => {
+    api<User[]>("/admin/users")
+      .then((us) => setAttendants(us.filter((u) => u.role === "ATENDENTE" && u.active)))
+      .catch((e) => toast(errorMessage(e), "error"));
+  }, [toast]);
 
   const patch = async (t: Table, body: Record<string, unknown>) => {
     try {
@@ -251,6 +257,7 @@ export function AdminTables() {
           <tr>
             <th scope="col">Mesa</th>
             <th scope="col">Situação</th>
+            <th scope="col">Quem atende</th>
             <th scope="col">Etiqueta NFC</th>
             <th scope="col">Endereço da mesa (QR e NFC)</th>
             <th scope="col">Ações</th>
@@ -258,10 +265,23 @@ export function AdminTables() {
         </thead>
         <tbody>
           {all.map((t) => (
-            <TableRow key={t.id} t={t} provision={provision} onQr={setQr} onStart={setStarting} onPatch={patch} onChanged={load} />
+            <TableRow
+              key={t.id}
+              t={t}
+              attendants={attendants}
+              provision={provision}
+              onQr={setQr}
+              onStart={setStarting}
+              onPatch={patch}
+              onChanged={load}
+            />
           ))}
         </tbody>
       </table>
+      <p className="muted small">
+        <strong>Quem atende</strong>: só os atendentes escolhidos veem a mesa no painel, recebem os chamados e os avisos
+        dela. Caixa e administrador veem todas as mesas, qualquer que seja a escolha.
+      </p>
 
       <StartTagDialog
         table={starting}
@@ -289,8 +309,36 @@ export function AdminTables() {
   );
 }
 
+/** Um só campo para modo + atendente: "TODOS", "NENHUM" ou "ATENDENTE:<id>". */
+function NotifySelect({ t, attendants, onPatch }: { t: Table; attendants: User[]; onPatch: (t: Table, body: Record<string, unknown>) => Promise<void> }) {
+  const value = t.notify_mode === "ATENDENTE" ? `ATENDENTE:${t.notify_attendant_id}` : t.notify_mode;
+  // Garante que o atendente atual aparece mesmo que a lista ainda não tenha carregado.
+  const options = attendants.some((u) => u.id === t.notify_attendant_id) || !t.notify_attendant_id
+    ? attendants
+    : [...attendants, { id: t.notify_attendant_id, name: t.notify_attendant_name ?? "Atendente" } as User];
+  return (
+    <select
+      value={value}
+      aria-label={`Quem atende a mesa ${t.number}`}
+      onChange={(e) => {
+        const [mode, id] = e.target.value.split(":");
+        void onPatch(t, { notify_mode: mode, notify_attendant_id: id ?? null });
+      }}
+    >
+      <option value="TODOS">Todos os atendentes</option>
+      {options.map((u) => (
+        <option key={u.id} value={`ATENDENTE:${u.id}`}>
+          Só {u.name}
+        </option>
+      ))}
+      <option value="NENHUM">Nenhum atendente</option>
+    </select>
+  );
+}
+
 function TableRow({
   t,
+  attendants,
   provision,
   onQr,
   onStart,
@@ -298,6 +346,7 @@ function TableRow({
   onChanged,
 }: {
   t: Table;
+  attendants: User[];
   provision: boolean;
   onQr: (t: Table) => void;
   onStart: (t: Table) => void;
@@ -313,6 +362,9 @@ function TableRow({
         <strong>{t.number}</strong> {t.name}
       </td>
       <td>{t.active ? (t.status_label ?? tableStatusLabel[t.status]) : "Desativada"}</td>
+      <td>
+        <NotifySelect t={t} attendants={attendants} onPatch={onPatch} />
+      </td>
       <td>
         <TagBadge status={status} />
         {live?.status === "FALHA" && live.error && <div className="muted small">{live.error}</div>}

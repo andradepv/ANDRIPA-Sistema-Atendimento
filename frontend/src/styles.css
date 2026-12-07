@@ -181,6 +181,7 @@ input[type="radio"] { width: 20px; height: 20px; accent-color: var(--azulejo); f
   box-shadow: 0 -4px 16px rgb(0 0 0 / .06);
 }
 .c-nav__btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -219,6 +220,18 @@ input[type="radio"] { width: 20px; height: 20px; accent-color: var(--azulejo); f
   font-weight: 800;
   background: var(--chope);
   color: var(--chope-ink);
+}
+
+.c-nav__dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--brasa);
+  border: 2px solid var(--surface);
+  pointer-events: none;
 }
 
 @media (min-width: 768px) {
@@ -464,7 +477,7 @@ input[type="radio"] { width: 20px; height: 20px; accent-color: var(--azulejo); f
 .s-narrow { max-width: 620px; }
 .count { font-size: .9rem; min-width: 28px; padding: 0 8px; height: 26px; border-radius: 13px; background: var(--azulejo-soft); color: var(--azulejo-deep); display: inline-grid; place-items: center; }
 
-.ops { display: grid; gap: 20px; }
+.ops { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 @media (min-width: 980px) { .ops { grid-template-columns: minmax(360px, 1fr) 1.4fr; align-items: start; } }
 .queue { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
 .req { background: var(--surface); border-radius: var(--radius); padding: 12px 14px; border-left: 6px solid var(--line); }

@@ -162,3 +162,68 @@ def test_menu_admin_validation(world):
     # Desativar em vez de excluir preserva o histórico.
     p = a.post("/api/v1/menu/products", json={"category_id": cat["id"], "name": "Chá", "price_cents": 600}).json()
     assert a.patch(f"/api/v1/menu/products/{p['id']}", json={"active": False}).json()["active"] is False
+
+
+# ---------- intervalo entre pedidos do mesmo aparelho (ADR-0009) ----------
+def _cooldown_on(monkeypatch, seconds: int = 120) -> None:
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "order_cooldown_seconds", seconds)
+
+
+def test_order_cooldown_per_device(client, world, menu, monkeypatch):
+    """Depois de um pedido, o mesmo aparelho espera; outro aparelho da mesa não é afetado."""
+    _cooldown_on(monkeypatch)
+    _, c = _setup(world, client)
+    item = {"items": [{"product_id": menu["agua"]["id"], "quantity": 1}]}
+    assert c.get("/api/v1/public/session").json()["order_cooldown_seconds"] == 0
+    assert c.post("/api/v1/public/orders", json=item).status_code == 201
+    assert 115 <= c.get("/api/v1/public/session").json()["order_cooldown_seconds"] <= 120
+
+    r = c.post("/api/v1/public/orders", json=item)
+    assert r.status_code == 429 and r.json()["error"]["code"] == "order_cooldown"
+    assert 1 <= r.json()["error"]["details"]["retry_after"] <= 120
+    # O pedido recusado não chega à equipe.
+    assert world["atendente"].get("/api/v1/service-requests").json()["total"] == 1
+
+    other = Customer(client, world["tables"][0][1])
+    assert other.post("/api/v1/public/orders", json=item).status_code == 201
+
+    # Passado o intervalo, o primeiro aparelho volta a pedir.
+    with pg() as cn:
+        cn.execute("UPDATE customer_tokens SET last_order_at = now() - interval '121 seconds'")
+    assert c.get("/api/v1/public/session").json()["order_cooldown_seconds"] == 0
+    assert c.post("/api/v1/public/orders", json=item).status_code == 201
+
+
+def test_rejected_order_does_not_start_cooldown(client, world, menu, monkeypatch):
+    """Pedido recusado (produto inexistente) desfaz a reserva: o cliente corrige e envia na hora."""
+    _cooldown_on(monkeypatch)
+    _, c = _setup(world, client)
+    bad = {"items": [{"product_id": "00000000-0000-0000-0000-000000000000", "quantity": 1}]}
+    assert c.post("/api/v1/public/orders", json=bad).status_code == 422
+    assert c.get("/api/v1/public/session").json()["order_cooldown_seconds"] == 0
+    ok = {"items": [{"product_id": menu["agua"]["id"], "quantity": 1}]}
+    assert c.post("/api/v1/public/orders", json=ok).status_code == 201
+
+
+def test_order_retry_with_same_key_is_not_blocked(client, world, menu, monkeypatch):
+    """Reenvio da MESMA requisição (rede instável) devolve o pedido original, não o bloqueio."""
+    _cooldown_on(monkeypatch)
+    _, c = _setup(world, client)
+    item = {"items": [{"product_id": menu["agua"]["id"], "quantity": 1}]}
+    h = {"idempotency-key": "ord-retry-0001"}
+    first = c.post("/api/v1/public/orders", json=item, headers=h)
+    again = c.post("/api/v1/public/orders", json=item, headers=h)
+    assert first.status_code == again.status_code == 201
+    assert first.json()["id"] == again.json()["id"]
+
+
+def test_concurrent_orders_same_device_only_one_passes(client, world, menu, monkeypatch):
+    """Dois toques simultâneos em "Enviar pedido" (chaves diferentes): só um pedido entra."""
+    _cooldown_on(monkeypatch)
+    _, c = _setup(world, client)
+    item = {"items": [{"product_id": menu["agua"]["id"], "quantity": 1}]}
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        codes = sorted(f.result().status_code for f in [ex.submit(c.post, "/api/v1/public/orders", item)
+                                                          for _ in range(2)])
+    assert codes == [201, 429]

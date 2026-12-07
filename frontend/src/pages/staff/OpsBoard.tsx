@@ -6,11 +6,11 @@ import { clock, dateTime, elapsed, getDoneActionLabel, money, requestStatusLabel
 import { Link } from "../../lib/router";
 import { useStaff } from "./StaffData";
 
-const rank = { PENDENTE: 0, ASSUMIDA: 1, EM_ATENDIMENTO: 2, CONCLUIDA: 3, CANCELADA: 3 } as const;
+const rank = { PENDENTE: 0, EM_ATENDIMENTO: 2, CONCLUIDA: 3, CANCELADA: 3 } as const;
 
 export function sortRequests(list: ServiceRequest[]): ServiceRequest[] {
   return [...list].sort(
-    (a, b) => rank[a.status] - rank[b.status] || (b.priority ?? 0) - (a.priority ?? 0) || a.created_at.localeCompare(b.created_at),
+    (a, b) => rank[a.status] - rank[b.status] || a.created_at.localeCompare(b.created_at),
   );
 }
 
@@ -19,7 +19,6 @@ function TableTile({ t, onClick }: { t: Table; onClick: (t: Table) => void }) {
     <button className={`table-tile tt-${t.status}`} onClick={() => onClick(t)}>
       <span className="table-tile__num">{t.number}</span>
       <span className="table-tile__status">{tableStatusLabel[t.status]}</span>
-      {t.session?.label && <span className="table-tile__label">{t.session.label}</span>}
       {t.pending_requests > 0 && (
         <span className="table-tile__alerts">{`${t.pending_requests} chamado${t.pending_requests > 1 ? "s" : ""}`}</span>
       )}
@@ -133,19 +132,19 @@ export function OpsBoard() {
           )}
         </div>
         {tables.length === 0 ? (
-          <Empty>Nenhuma mesa cadastrada. Um administrador cadastra as mesas em Mesas.</Empty>
+          <Empty>Nenhuma mesa para você. O administrador define em Mesas quem atende cada mesa.</Empty>
         ) : view === "planta" ? (
           <FloorPlan tables={tables} onSelect={setSelected} />
         ) : (
           <TableList tables={tables} onSelect={setSelected} />
         )}
       </section>
-      {selected && <TableDetail tableId={selected.id} />}
+      {selected && tables.some((t) => t.id === selected.id) && <TableDetail tableId={selected.id} />}
     </div>
   );
 }
 
-/** Botão que avança ou resolve a solicitação: atendido, repassado à cozinha -> entregue, ou conta finalizada. */
+/** Botão que resolve a solicitação com um toque: atendido, repassado à cozinha, liberar mesa ou conta finalizada. */
 function DoneButton({ r, small = true }: { r: ServiceRequest; small?: boolean }) {
   const { can, resync } = useStaff();
   const toast = useToast();
@@ -160,8 +159,7 @@ function DoneButton({ r, small = true }: { r: ServiceRequest; small?: boolean })
     try {
       await api(`/service-requests/${r.id}/complete`, { body: {} });
       if (r.type === "PEDIR_CONTA") toast(`Conta da mesa ${r.table_number} finalizada. Mesa liberada.`, "ok");
-      else if (r.type === "NOVO_PEDIDO" && r.status === "PENDENTE") toast(`Pedido da mesa ${r.table_number} enviado para a cozinha.`, "ok");
-      else if (r.type === "NOVO_PEDIDO" && r.status === "EM_ATENDIMENTO") toast(`Pedido da mesa ${r.table_number} marcado como entregue.`, "ok");
+      else if (r.type === "NOVO_PEDIDO") toast(`Pedido da mesa ${r.table_number} repassado à cozinha.`, "ok");
       else if (r.type === "LIBERAR_MESA") toast(`Mesa ${r.table_number} liberada.`, "ok");
     } catch (e) {
       toast(errorMessage(e), "error");

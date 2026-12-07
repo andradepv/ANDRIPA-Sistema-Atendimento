@@ -10,6 +10,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.api.deps import STAFF_COOKIE, load_customer, load_staff_session
 from app.core.config import get_settings
+from app.core.permissions import Role
 from app.db.session import db
 from app.realtime.manager import CLOSE_SESSION_ENDED, CLOSE_UNAUTHORIZED, Conn
 
@@ -97,8 +98,10 @@ async def staff_ws(ws: WebSocket) -> None:
             await ws.close(code=CLOSE_UNAUTHORIZED)
             return
         est_id, staff_session_id = sess.user.establishment_id, sess.id
+        user_id, role = sess.user.id, Role(sess.user.role).value
     await ws.accept()
-    conn = Conn(ws=ws, kind="staff", establishment_id=est_id, staff_session_id=staff_session_id)
+    conn = Conn(ws=ws, kind="staff", establishment_id=est_id, staff_session_id=staff_session_id,
+                user_id=user_id, role=role)
     await ws.send_text(json.dumps({"type": "hello", "kind": "staff"}))
 
     async def revalidate() -> int | None:

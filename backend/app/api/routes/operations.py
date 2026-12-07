@@ -12,6 +12,7 @@ from app.core.ratelimit import client_ip
 from app.db.session import get_db
 from app.schemas import Page, ServiceRequestOut
 from app.services import requests as req_svc
+from app.services import tables as table_svc
 
 router = APIRouter(tags=["operations"])
 
@@ -22,7 +23,7 @@ async def list_pending(session_id: uuid.UUID | None = None, limit: int = Query(2
                        db: AsyncSession = Depends(get_db)) -> Page[ServiceRequestOut]:
     """Solicitações aguardando resposta, das mais antigas para as mais novas."""
     items, total = await req_svc.list_pending(db, ctx.establishment_id, limit=limit, offset=offset,
-                                              session_id=session_id)
+                                              session_id=session_id, only=table_svc.visible_tables_filter(ctx))
     return Page(items=items, total=total, limit=limit, offset=offset)
 
 
