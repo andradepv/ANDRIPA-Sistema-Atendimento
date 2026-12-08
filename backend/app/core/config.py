@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     staff_session_ttl_hours: int = 12
     staff_session_idle_minutes: int = 120
     customer_token_ttl_hours: int = 12
+    order_cooldown_seconds: int = 30
 
     max_body_bytes: int = 64 * 1024
     db_pool_size: int = 10

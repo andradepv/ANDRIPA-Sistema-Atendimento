@@ -367,6 +367,7 @@ class CustomerSessionOut(BaseModel):
     opened_at: datetime
     requests: list[ServiceRequestOut]
     push_public_key: str | None
+    order_cooldown_seconds: int = 0
 
 
 # ---------- avisos aos clientes ----------

@@ -16,6 +16,7 @@ from app.services import tables as table_svc
 from app.services.audit import audit
 from app.services.events import STAFF, emit, policy_of
 from app.services.serializers import request_out
+from app.services.orders import cooldown_left
 
 MAX_TOKENS_PER_SESSION = 60
 
@@ -168,5 +169,6 @@ async def session_state(db: AsyncSession, ctx: CustomerCtx) -> CustomerSessionOu
         orders_enabled=ctx.establishment.orders_enabled,
         opened_at=ctx.session.opened_at,
         requests=[request_out(r) for r in reqs],
+        order_cooldown_seconds=cooldown_left(ctx.token.last_order_at),
         push_public_key=settings.vapid_public_key if settings.push_enabled else None,
     )
