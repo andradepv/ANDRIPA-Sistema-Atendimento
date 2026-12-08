@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.core.permissions import Role
-from app.domain.states import RequestStatus, RequestType, TableStatus, TagStatus
+from app.domain.states import NotifyMode, RequestStatus, RequestType, TableStatus, TagStatus
 
 Str80 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Str120 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -113,6 +113,8 @@ class TablePatch(In):
     number: int | None = Field(default=None, ge=1, le=9999)
     name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] | None = None
     active: bool | None = None
+    notify_mode: NotifyMode | None = None
+    notify_attendant_id: uuid.UUID | None = None
 
 
 class SessionBrief(Out):
@@ -144,6 +146,9 @@ class TableOut(Out):
     bill_requested: bool = False
     unlock_requested: bool = False
     tag: TagBrief | None = None
+    notify_mode: NotifyMode = NotifyMode.TODOS
+    notify_attendant_id: uuid.UUID | None = None
+    notify_attendant_name: str | None = None
 
 
 class PublicOpenIn(In):

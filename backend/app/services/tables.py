@@ -4,7 +4,7 @@ import asyncio
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,12 +12,13 @@ from app.api.deps import StaffCtx
 from app.core.errors import AppError, conflict, not_found
 from app.core.ratelimit import hit
 from app.core.security import new_public_code, verify_secret
-from app.domain.states import RequestStatus, RequestType, SessionStatus, TableStatus
+from app.core.permissions import Role
+from app.domain.states import RequestStatus, RequestType, SessionStatus, TableStatus, attends_table, NotifyMode
 from app.models import CustomerToken, DiningTable, ServiceRequest, TableSession, User
 from app.schemas import SessionDetailOut, SessionHistoryOut, TableCreate, TableOut, TablePatch
 from app.services import layouts as layout_svc
 from app.services.audit import audit
-from app.services.events import SESSION, STAFF, emit
+from app.services.events import SESSION, STAFF, emit, policy_of
 from app.services.serializers import request_out, table_out
 
 
@@ -34,12 +35,52 @@ async def get_table(db: AsyncSession, est_id: uuid.UUID, table_id: uuid.UUID, *,
         raise not_found("Mesa")
     return t
 
+def visible_tables_filter(ctx: StaffCtx) -> ColumnElement[bool] | None:
+    """Condição SQL das mesas que o funcionário vê; None = todas."""
+    if ctx.role != Role.ATENDENTE:
+        return None
+    return or_(
+        DiningTable.notify_mode == NotifyMode.TODOS,
+        and_(DiningTable.notify_mode == NotifyMode.ATENDENTE, DiningTable.notify_attendant_id == ctx.user.id),
+    )
+
+
+def ensure_visible(ctx: StaffCtx, t: DiningTable) -> None:
+    # 404 em vez de 403: para o atendente, a mesa de outro não existe.
+    if not attends_table(ctx.role.value, ctx.user.id, t.notify_mode, t.notify_attendant_id):
+        raise not_found("Mesa")
+
+
+async def release_attendant_tables(db: AsyncSession, ctx: StaffCtx, user_id: uuid.UUID) -> None:
+    """Atendente desativado ou com novo papel: as mesas dele voltam para todos."""
+    q = (select(DiningTable)
+         .where(DiningTable.establishment_id == ctx.establishment_id, DiningTable.notify_attendant_id == user_id)
+         .order_by(DiningTable.id).with_for_update())
+    for t in (await db.execute(q)).scalars().all():
+        t.notify_mode = NotifyMode.TODOS
+        t.notify_attendant_id = None
+        t.version += 1
+        await emit_table(db, t)
+
+
+async def _apply_notify(db: AsyncSession, est_id: uuid.UUID, t: DiningTable, changes: dict) -> None:
+    mode = changes.get("notify_mode") or t.notify_mode
+    attendant_id = None
+    if mode == NotifyMode.ATENDENTE:
+        attendant_id = changes.get("notify_attendant_id", t.notify_attendant_id)
+        if attendant_id is None:
+            raise AppError(422, "notify_attendant_required", "Escolha o atendente da mesa.")
+        u = await db.get(User, attendant_id)
+        if u is None or u.establishment_id != est_id or not u.active or u.role != Role.ATENDENTE:
+            raise AppError(422, "invalid_attendant", "Atendente inválido.")
+    changes["notify_mode"] = mode
+    changes["notify_attendant_id"] = attendant_id
 
 async def emit_table(db: AsyncSession, t: DiningTable) -> TableOut:
     await db.flush()
     await db.refresh(t)
     out = await table_out(db, t)
-    emit(db, t.establishment_id, "table.updated", {"table": out.model_dump(mode="json")})
+    emit(db, t.establishment_id, "table.updated", {"table": out.model_dump(mode="json")}, policy=policy_of(t))
     return out
 
 
@@ -75,6 +116,8 @@ async def patch_table(db: AsyncSession, ctx: StaffCtx, table_id: uuid.UUID, data
     if ("number" in changes and changes["number"] != t.number) or changes.get("active") is False:
         if t.status != TableStatus.LIVRE:
             raise conflict("table_in_use", "Só é possível renumerar ou desativar uma mesa livre.")
+    if "notify_mode" in changes or "notify_attendant_id" in changes:
+        await _apply_notify(db, ctx.establishment_id, t, changes)
     for k, v in changes.items():
         setattr(t, k, v)
     t.version += 1
@@ -89,7 +132,7 @@ async def patch_table(db: AsyncSession, ctx: StaffCtx, table_id: uuid.UUID, data
         action="table.update",
         target_type="table",
         target_id=t.id,
-        details=changes,
+        details=data.model_dump(mode="json", exclude_unset=True),
     )
     return await emit_table(db, t)
 
@@ -172,7 +215,8 @@ async def _open(
             .unique()
             .scalar_one()
         )
-        emit(db, t.establishment_id, "request.updated", {"request": request_out(r2).model_dump(mode="json")})
+        emit(db, t.establishment_id, "request.updated", {"request": request_out(r2).model_dump(mode="json")},
+             policy=policy_of(t))
 
     audit(
         db,
@@ -188,6 +232,7 @@ async def _open(
 
 
 async def staff_open(db: AsyncSession, ctx: StaffCtx, table_id: uuid.UUID, ip: str | None) -> TableOut:
+    ensure_visible(ctx, await get_table(db, ctx.establishment_id, table_id, lock=True))
     return await _open(db, ctx.establishment_id, table_id, ctx.user, ip, "painel")
 
 
@@ -235,6 +280,7 @@ async def public_open(db: AsyncSession, t: DiningTable, pin: str, ip: str) -> Ta
 async def close_table(db: AsyncSession, ctx: StaffCtx, table_id: uuid.UUID, ip: str | None) -> TableOut:
     # Ordem de bloqueio fixa (mesa → sessão → solicitações) para evitar deadlocks.
     t = await get_table(db, ctx.establishment_id, table_id, lock=True)
+    ensure_visible(ctx, t)
     if t.current_session_id is None:
         raise conflict("table_not_open", f"A mesa {t.number} não está liberada.")
     s = (
@@ -293,7 +339,8 @@ async def close_table(db: AsyncSession, ctx: StaffCtx, table_id: uuid.UUID, ip: 
             .unique()
             .scalar_one()
         )
-        emit(db, t.establishment_id, "request.updated", {"request": request_out(r2).model_dump(mode="json")})
+        emit(db, t.establishment_id, "request.updated", {"request": request_out(r2).model_dump(mode="json")},
+             policy=policy_of(t))
     emit(
         db,
         t.establishment_id,
@@ -301,6 +348,7 @@ async def close_table(db: AsyncSession, ctx: StaffCtx, table_id: uuid.UUID, ip: 
         {"session_id": str(s.id), "table_id": str(t.id)},
         session_id=s.id,
         audience=(STAFF, SESSION),
+        policy=policy_of(t),
     )
     audit(
         db,

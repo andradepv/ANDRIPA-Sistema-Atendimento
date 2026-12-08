@@ -112,6 +112,11 @@ async def tables_out(db: AsyncSession, tables: list[DiningTable], *, include_joi
         tags = {g.table_id: g for g in trows}
 
     out = []
+    attendant_ids = {t.notify_attendant_id for t in tables if t.notify_attendant_id}
+    attendants: dict[uuid.UUID, str] = {}
+    if attendant_ids:
+        rows = await db.execute(select(User.id, User.name).where(User.id.in_(attendant_ids)))
+        attendants = {uid: name for uid, name in rows.all()}
     for t in tables:
         g = tags.get(t.id)
         s = sessions.get(t.current_session_id) if t.current_session_id else None
@@ -140,6 +145,9 @@ async def tables_out(db: AsyncSession, tables: list[DiningTable], *, include_joi
                 tag=TagBrief(id=g.id, status=g.status, uid=g.uid, error=g.error, updated_at=g.updated_at)
                 if g
                 else None,
+                notify_mode=t.notify_mode,
+                notify_attendant_id=t.notify_attendant_id,
+                notify_attendant_name=attendants.get(t.notify_attendant_id) if t.notify_attendant_id else None,
             )
         )
     return out

@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,7 @@ from app.models import DiningTable, ServiceRequest
 from app.schemas import ServiceRequestOut
 from app.services import tables as table_svc
 from app.services.audit import audit
-from app.services.events import SESSION, STAFF, emit
+from app.services.events import SESSION, STAFF, emit, policy_of
 from app.services.serializers import request_out
 
 
@@ -47,6 +47,7 @@ def emit_request(db: AsyncSession, r: ServiceRequest) -> ServiceRequestOut:
         {"request": out.model_dump(mode="json")},
         session_id=r.session_id,
         audience=audiences,
+        policy=policy_of(r.table),
     )
     return out
 
@@ -136,13 +137,15 @@ async def customer_cancel(db: AsyncSession, ctx: CustomerCtx, request_id: uuid.U
 
 
 async def list_pending(
-    db: AsyncSession, est_id: uuid.UUID, *, limit: int, offset: int, session_id: uuid.UUID | None = None
+    db: AsyncSession, est_id: uuid.UUID, *, limit: int, offset: int, session_id: uuid.UUID | None = None, only: ColumnElement[bool] | None = None,
 ) -> tuple[list[ServiceRequestOut], int]:
     q = select(ServiceRequest).where(
         ServiceRequest.establishment_id == est_id, ServiceRequest.status.in_(ACTIVE_REQUEST_STATUSES)
     )
     if session_id:
         q = q.where(ServiceRequest.session_id == session_id)
+    if only is not None:
+        q = q.where(ServiceRequest.table_id.in_(select(DiningTable.id).where(only)))
     total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
     rows = (
         (await db.execute(q.order_by(ServiceRequest.created_at).limit(limit).offset(offset))).unique().scalars().all()
@@ -170,6 +173,9 @@ async def complete(db: AsyncSession, ctx: StaffCtx, request_id: uuid.UUID, ip: s
     )
     if r is None:
         raise not_found("Solicitação")
+    # Bloqueia a mesa para a atribuição não mudar durante a operação.
+    table_svc.ensure_visible(
+        ctx, await table_svc.get_table(db, ctx.establishment_id, r.table_id, lock=True))
 
     next_status = can_advance_request(r.type, r.status)
     if next_status is None:

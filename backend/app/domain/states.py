@@ -12,6 +12,16 @@ class TableStatus(str, enum.Enum):
     AGUARDANDO_LIBERACAO = "AGUARDANDO_LIBERACAO"
     OCUPADA = "OCUPADA"
 
+class NotifyMode(str, enum.Enum):
+    TODOS = "TODOS"
+    ATENDENTE = "ATENDENTE"
+    NENHUM = "NENHUM"
+
+
+def attends_table(role: str, user_id: object, mode: str, attendant_id: object) -> bool:
+    if role != "ATENDENTE" or mode == NotifyMode.TODOS:
+        return True
+    return mode == NotifyMode.ATENDENTE and str(user_id) == str(attendant_id)
 
 class SessionStatus(str, enum.Enum):
     OPEN = "OPEN"

@@ -8,7 +8,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
-
+from app.domain.states import attends_table
 from fastapi import WebSocket
 
 log = logging.getLogger("andripa.ws")
@@ -24,6 +24,8 @@ class Conn:
     establishment_id: uuid.UUID
     session_id: uuid.UUID | None = None          # sessão da mesa (cliente)
     staff_session_id: uuid.UUID | None = None    # sessão de login (funcionário)
+    user_id: uuid.UUID | None = None             # funcionário (ADR-0010)
+    role: str | None = None
     id: uuid.UUID = field(default_factory=uuid.uuid4)
     queue: asyncio.Queue[dict[str, Any] | None] = field(default_factory=lambda: asyncio.Queue(maxsize=500))
 
@@ -68,9 +70,17 @@ class ConnectionManager:
         if not self.mark_seen(int(ev["id"])):
             return
         msg = {"id": ev["id"], "type": ev["type"], "data": ev["data"], "created_at": ev.get("created_at")}
+        policy = ev.get("policy")
         for c in self._targets(ev):
+            out = msg
+            if (c.kind == "staff" and policy
+                    and not attends_table(c.role or "", c.user_id, policy["mode"], policy["attendant_id"])):
+                if ev["type"] != "table.updated":
+                    continue
+                # Avisa o painel para remover a mesa, sem enviar os dados dela.
+                out = {**msg, "type": "table.hidden", "data": {"table_id": ev["data"]["table"]["id"]}}
             try:
-                c.queue.put_nowait(msg)
+                c.queue.put_nowait(out)
             except asyncio.QueueFull:
                 log.warning("ws_slow_consumer_closed", extra={"conn": str(c.id)})
                 await self.close(c, 1013)  # o cliente reconecta e ressincroniza por REST

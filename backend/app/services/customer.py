@@ -14,7 +14,7 @@ from app.models import CustomerToken, DiningTable, Establishment, ServiceRequest
 from app.schemas import CustomerSessionOut, JoinOut, PublicTableOut
 from app.services import tables as table_svc
 from app.services.audit import audit
-from app.services.events import STAFF, emit
+from app.services.events import STAFF, emit, policy_of
 from app.services.serializers import request_out
 
 MAX_TOKENS_PER_SESSION = 60
@@ -95,6 +95,7 @@ async def request_open(db: AsyncSession, code: str, ip: str) -> PublicTableOut:
             t.establishment_id,
             "request.updated",
             {"request": request_out(req).model_dump(mode="json")},
+            policy=policy_of(t),
             audience=(STAFF,),
         )
         audit(

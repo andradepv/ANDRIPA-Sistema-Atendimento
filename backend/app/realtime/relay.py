@@ -33,7 +33,7 @@ def envelope(e: OutboxEvent) -> dict[str, Any]:
         "id": e.id, "type": e.type, "establishment_id": str(e.establishment_id),
         "session_id": str(e.session_id) if e.session_id else None,
         "audience": e.payload.get("audience", []), "data": e.payload.get("data", {}),
-        "created_at": e.created_at.isoformat() if e.created_at else None,
+        "policy": e.payload.get("policy"), "created_at": e.created_at.isoformat() if e.created_at else None,
     }
 
 

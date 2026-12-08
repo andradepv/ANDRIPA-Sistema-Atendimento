@@ -25,7 +25,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.core.permissions import Role
-from app.domain.states import RequestStatus, RequestType, SessionStatus, TableStatus, TagStatus
+from app.domain.states import NotifyMode, RequestStatus, RequestType, SessionStatus, TableStatus, TagStatus
 
 NAMING = {
     "ix": "ix_%(column_0_label)s",
@@ -110,7 +110,9 @@ class StaffSession(Base):
 class DiningTable(Base):
     __tablename__ = "tables"
     __table_args__ = (UniqueConstraint("establishment_id", "number", name="uq_tables_est_number"),
-                      CheckConstraint("number > 0", name="number_positive"))
+                      CheckConstraint("number > 0", name="number_positive"),
+                      CheckConstraint("notify_mode <> 'ATENDENTE' OR notify_attendant_id IS NOT NULL",
+                                      name="notify_attendant_required"))
     id: Mapped[uuid.UUID] = _uuid_pk()
     establishment_id: Mapped[uuid.UUID] = _est_fk()
     number: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -119,6 +121,10 @@ class DiningTable(Base):
     status: Mapped[TableStatus] = mapped_column(
         _enum(TableStatus, "table_status"), nullable=False, default=TableStatus.LIVRE
     )
+    notify_mode: Mapped[NotifyMode] = mapped_column(
+        _enum(NotifyMode, "table_notify_mode"), nullable=False, default=NotifyMode.TODOS, server_default="TODOS"
+    )
+    notify_attendant_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     current_session_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("table_sessions.id", use_alter=True, name="fk_tables_current_session"), nullable=True
     )
